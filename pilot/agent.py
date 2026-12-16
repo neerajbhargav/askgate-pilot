@@ -185,16 +185,30 @@ class Container:
     ENV = {"BASH_ENV": "/root/.bashrc", "PAGER": "cat", "MANPAGER": "cat", "LESS": "-R",
            "PIP_PROGRESS_BAR": "off", "TQDM_DISABLE": "1", "GIT_PAGER": "cat"}
 
+    ACTIVATE = "source /opt/miniconda3/etc/profile.d/conda.sh >/dev/null 2>&1 && conda activate testbed >/dev/null 2>&1; "
+
     def __init__(self, image: str, cwd: str = "/testbed", timeout: int = 120):
         self.image, self.cwd, self.timeout = image, cwd, timeout
         self.name = f"pilot-{uuid.uuid4().hex[:8]}"
+        self.prefix = ""
         subprocess.run(["docker", "run", "-d", "--name", self.name, "-w", cwd, image, "tail", "-f", "/dev/null"],
                        check=True, capture_output=True, timeout=900)
+
+    def check_env(self) -> str:
+        """Commands must run in the image's `testbed` conda env (BASH_ENV sources ~/.bashrc).
+        If they don't, activate it explicitly in front of every command."""
+        probe = 'python -c "import sys; print(sys.prefix)"'
+        got = self.run(probe, timeout=60)["output"].strip()
+        if "testbed" not in got:
+            self.prefix = self.ACTIVATE
+            got = "fallback:" + self.run(probe, timeout=60)["output"].strip()
+        return got
 
     def run(self, command: str, timeout: int | None = None) -> dict:
         t = timeout or self.timeout
         env = sum((["-e", f"{k}={v}"] for k, v in self.ENV.items()), [])
-        cmd = ["docker", "exec", "-w", self.cwd, *env, self.name, "timeout", "-k", "5", str(t), "bash", "-c", command]
+        cmd = ["docker", "exec", "-w", self.cwd, *env, self.name, "timeout", "-k", "5", str(t), "bash", "-c",
+               self.prefix + command]
         try:
             p = subprocess.run(cmd, capture_output=True, timeout=t + 30)
         except subprocess.TimeoutExpired:

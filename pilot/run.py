@@ -45,36 +45,14 @@ def redact(messages: list[dict], text: str, iid: str) -> list[dict]:
     return [dict(m, content=m["content"].replace(text.strip(), note)) for m in messages]
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--instance", required=True)
-    ap.add_argument("--setting", required=True, choices=SETTINGS)
-    ap.add_argument("--model", default="nvidia/nemotron-3-ultra-550b-a55b")
-    ap.add_argument("--rpm", type=float, default=7.5, help="this job's share of the requests/minute budget")
-    ap.add_argument("--step-limit", type=int, default=50)
-    ap.add_argument("--temperature", type=float, default=0.0)
-    ap.add_argument("--max-tokens", type=int, default=8192)
-    ap.add_argument("--max-questions", type=int, default=5)
-    ap.add_argument("--gate-backend", default="rule", choices=("rule", "model"))
-    ap.add_argument("--gate-adapter", default=None)
-    ap.add_argument("--gate-offsets", default=None, help='JSON, e.g. {"use":0,"ask":-0.3,"assume":-0.6}')
-    ap.add_argument("--agent", default="model", choices=("model", "gold"))
-    ap.add_argument("--out", required=True)
-    a = ap.parse_args()
-
-    out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
-    t = data.task(a.instance)
-    task_text = t["original_issue"] if a.setting == "full" else t["short_issue"]
-    meta = {"instance_id": a.instance, "repo": t["repo"], "difficulty": t["difficulty"], "setting": a.setting,
-            "agent": a.agent, "model": a.model if a.agent == "model" else "gold", "temperature": a.temperature,
-            "step_limit": a.step_limit, "rpm": a.rpm, "gate_backend": a.gate_backend if a.setting == "askgate" else None,
-            "image": t["image"], "datasets": {"ambig": data.AMBIG[:2], "verified": data.VERIFIED[:2]}}
-    t0 = time.time()
+def execute(a, t, task_text: str, meta: dict):
     meta["pull_seconds"] = ensure_image(t["image"])
     log(f"image ready in {meta['pull_seconds']}s: {t['image']}")
     box = Container(t["image"])
+    messages, stats, asks = [], {"calls": 0}, []
     try:
+        meta["env_python"] = box.check_env()
+        log(f"python in container: {meta['env_python']}")
         base = box.run("git -c core.fileMode=false diff HEAD --no-color --binary", timeout=120)
         baseline = split_diff(base["output"]) if base["rc"] == 0 else {}
         meta["baseline_dirty_files"] = sorted(baseline)
@@ -102,20 +80,60 @@ def main():
             p = subprocess.run(["docker", "exec", "-i", "-w", "/testbed", box.name, "git", "apply", "-"],
                                input=t["gold_patch"].encode(), capture_output=True)
             meta.update({"exit_status": "submitted" if p.returncode == 0 else "gold_apply_failed", "steps": 0})
-            messages, stats, asks = [], {"calls": 0}, []
         else:
             from .llm import LLM
             llm = LLM(a.model, rpm=a.rpm, temperature=a.temperature, max_tokens=a.max_tokens,
                       max_calls=a.step_limit)
             agent = Agent(llm, box, task_text, a.setting, a.step_limit, user=user, gate=gate, search=search,
                           gate_task=t["short_issue"], max_questions=a.max_questions, log=log)
-            meta.update(agent.run())
+            try:
+                meta.update(agent.run())
+            except Exception:                  # keep the partial trajectory and whatever patch exists
+                import traceback
+                meta.update({"exit_status": "harness_error", "error": traceback.format_exc()[-3000:]})
+                log("agent crashed:\n" + meta["error"])
             messages, stats, asks = agent.messages, llm.stats, agent.asks
             meta.update({"format_errors": agent.format_errors, "timeouts": agent.timeouts})
         patch, dropped = current_patch(box, baseline)
     finally:
         box.close()
+    return messages, stats, asks, patch, dropped
 
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--instance", required=True)
+    ap.add_argument("--setting", required=True, choices=SETTINGS)
+    ap.add_argument("--model", default="nvidia/nemotron-3-ultra-550b-a55b")
+    ap.add_argument("--rpm", type=float, default=7.5, help="this job's share of the requests/minute budget")
+    ap.add_argument("--step-limit", type=int, default=50)
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--max-tokens", type=int, default=8192)
+    ap.add_argument("--max-questions", type=int, default=5)
+    ap.add_argument("--gate-backend", default="rule", choices=("rule", "model"))
+    ap.add_argument("--gate-adapter", default=None)
+    ap.add_argument("--gate-offsets", default=None, help='JSON, e.g. {"use":0,"ask":-0.3,"assume":-0.6}')
+    ap.add_argument("--agent", default="model", choices=("model", "gold"))
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    t = data.task(a.instance)
+    task_text = t["original_issue"] if a.setting == "full" else t["short_issue"]
+    meta = {"instance_id": a.instance, "repo": t["repo"], "difficulty": t["difficulty"], "setting": a.setting,
+            "agent": a.agent, "model": a.model if a.agent == "model" else "gold", "temperature": a.temperature,
+            "step_limit": a.step_limit, "rpm": a.rpm, "gate_backend": a.gate_backend if a.setting == "askgate" else None,
+            "image": t["image"], "datasets": {"ambig": data.AMBIG[:2], "verified": data.VERIFIED[:2]}}
+    t0 = time.time()
+    messages, stats, asks, patch, dropped, failed = [], {}, [], "", [], None
+    try:
+        messages, stats, asks, patch, dropped = execute(a, t, task_text, meta)
+    except Exception as e:                     # still write meta/pred so the summary shows the failure
+        import traceback
+        failed = f"{type(e).__name__}: {e}"
+        meta.update({"exit_status": "harness_error", "error": traceback.format_exc()[-3000:]})
+        log(f"harness error: {failed}")
     routes = Counter(x.get("route") for x in asks)
     meta.update({
         "api_calls": stats.get("calls", 0), "api_attempts": stats.get("attempts", 0), "api_retries": stats.get("retries", 0),
@@ -136,6 +154,8 @@ def main():
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     log(f"done: {meta['exit_status']}, {meta.get('steps')} steps, {meta['api_calls']} API calls, "
         f"{meta['user_questions']} user questions, patch {meta['patch_lines']} lines {meta['patch_files']}")
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
