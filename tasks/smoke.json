@@ -1,0 +1,22 @@
+{
+ "meta": {
+  "from": "pilot50.json",
+  "rule": "<15 min fix, different projects, smallest images"
+ },
+ "tasks": [
+  {
+   "instance_id": "psf__requests-1142",
+   "repo": "psf/requests",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.psf_1776_requests-1142:latest",
+   "image_bytes": 1013737194
+  },
+  {
+   "instance_id": "pytest-dev__pytest-7432",
+   "repo": "pytest-dev/pytest",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-7432:latest",
+   "image_bytes": 1026758618
+  }
+ ]
+}

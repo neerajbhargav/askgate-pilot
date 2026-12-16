@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+# task data is downloaded at run time; never commit it (Ambig-SWE has no license)
+data/
+out/
+logs/
+artifacts/
+summary/
+local/
+adapter/
+*.safetensors
+*.parquet
+.DS_Store

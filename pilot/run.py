@@ -1,0 +1,142 @@
+"""Run one task in one setting and write everything the grader and summary need.
+
+Settings
+  full     the original GitHub issue; no asking
+  hidden   the shortened (underspecified) issue; no asking
+  ask      shortened issue + ask_user, answered by the simulated user
+  askgate  shortened issue + ask_user, routed through the gate first
+
+Usage:
+  python -m pilot.run --instance sympy__sympy-20590 --setting askgate --model nvidia/nemotron-3-ultra-550b-a55b \
+      --rpm 7.5 --step-limit 50 --gate-backend rule --out out/sympy__sympy-20590__askgate
+  --agent gold applies the reference patch instead of calling a model (pipeline check, no API calls).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import time
+from collections import Counter
+from pathlib import Path
+
+from . import data
+from .agent import Agent, Container, current_patch, split_diff
+
+SETTINGS = ("full", "hidden", "ask", "askgate")
+
+
+def log(msg: str):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def ensure_image(image: str) -> float:
+    t0 = time.time()
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode != 0:
+        subprocess.run(["docker", "pull", "-q", image], check=True, timeout=1800)
+    return round(time.time() - t0, 1)
+
+
+def redact(messages: list[dict], text: str, iid: str) -> list[dict]:
+    """Ambig-SWE has no license, so its short issues are not republished in artifacts."""
+    note = f"[Ambig-SWE short issue for {iid}, sha1 {hashlib.sha1(text.encode()).hexdigest()[:10]}; fetched at run time, not redistributed]"
+    return [dict(m, content=m["content"].replace(text.strip(), note)) for m in messages]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--instance", required=True)
+    ap.add_argument("--setting", required=True, choices=SETTINGS)
+    ap.add_argument("--model", default="nvidia/nemotron-3-ultra-550b-a55b")
+    ap.add_argument("--rpm", type=float, default=7.5, help="this job's share of the requests/minute budget")
+    ap.add_argument("--step-limit", type=int, default=50)
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--max-tokens", type=int, default=8192)
+    ap.add_argument("--max-questions", type=int, default=5)
+    ap.add_argument("--gate-backend", default="rule", choices=("rule", "model"))
+    ap.add_argument("--gate-adapter", default=None)
+    ap.add_argument("--gate-offsets", default=None, help='JSON, e.g. {"use":0,"ask":-0.3,"assume":-0.6}')
+    ap.add_argument("--agent", default="model", choices=("model", "gold"))
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    t = data.task(a.instance)
+    task_text = t["original_issue"] if a.setting == "full" else t["short_issue"]
+    meta = {"instance_id": a.instance, "repo": t["repo"], "difficulty": t["difficulty"], "setting": a.setting,
+            "agent": a.agent, "model": a.model if a.agent == "model" else "gold", "temperature": a.temperature,
+            "step_limit": a.step_limit, "rpm": a.rpm, "gate_backend": a.gate_backend if a.setting == "askgate" else None,
+            "image": t["image"], "datasets": {"ambig": data.AMBIG[:2], "verified": data.VERIFIED[:2]}}
+    t0 = time.time()
+    meta["pull_seconds"] = ensure_image(t["image"])
+    log(f"image ready in {meta['pull_seconds']}s: {t['image']}")
+    box = Container(t["image"])
+    try:
+        base = box.run("git -c core.fileMode=false diff HEAD --no-color --binary", timeout=120)
+        baseline = split_diff(base["output"]) if base["rc"] == 0 else {}
+        meta["baseline_dirty_files"] = sorted(baseline)
+        user = gate = search = None
+        if a.setting in ("ask", "askgate") or a.agent == "gold":
+            from .user import SimulatedUser
+            user = SimulatedUser(t["original_issue"])
+        if a.setting == "askgate" or a.agent == "gold":
+            from .gate import make_gate
+            from .repo_index import RepoSearch, tracked_files
+            ti = time.time()
+            search = RepoSearch(tracked_files(box.name))
+            offsets = json.loads(a.gate_offsets) if a.gate_offsets else None
+            gate = make_gate(a.gate_backend, a.gate_adapter, offsets) if a.setting == "askgate" else None
+            meta["index_seconds"], meta["index_chunks"] = round(time.time() - ti, 1), len(search.chunks)
+            log(f"repo index: {len(search.chunks)} chunks in {meta['index_seconds']}s")
+
+        if a.agent == "gold":
+            # Pipeline check: exercise user, search and gate once, then submit the reference patch.
+            q = "Can you share the full error message or traceback you see?"
+            hits = search.search(q, 3)
+            meta["gold_check"] = {"user": user.answer(q)["matched"], "hits": [h["path"] for h in hits]}
+            if gate:
+                meta["gold_check"]["gate"] = gate.decide(t["short_issue"], q, hits)[0]
+            p = subprocess.run(["docker", "exec", "-i", "-w", "/testbed", box.name, "git", "apply", "-"],
+                               input=t["gold_patch"].encode(), capture_output=True)
+            meta.update({"exit_status": "submitted" if p.returncode == 0 else "gold_apply_failed", "steps": 0})
+            messages, stats, asks = [], {"calls": 0}, []
+        else:
+            from .llm import LLM
+            llm = LLM(a.model, rpm=a.rpm, temperature=a.temperature, max_tokens=a.max_tokens,
+                      max_calls=a.step_limit)
+            agent = Agent(llm, box, task_text, a.setting, a.step_limit, user=user, gate=gate, search=search,
+                          gate_task=t["short_issue"], max_questions=a.max_questions, log=log)
+            meta.update(agent.run())
+            messages, stats, asks = agent.messages, llm.stats, agent.asks
+            meta.update({"format_errors": agent.format_errors, "timeouts": agent.timeouts})
+        patch, dropped = current_patch(box, baseline)
+    finally:
+        box.close()
+
+    routes = Counter(x.get("route") for x in asks)
+    meta.update({
+        "api_calls": stats.get("calls", 0), "api_attempts": stats.get("attempts", 0), "api_retries": stats.get("retries", 0),
+        "prompt_tokens": stats.get("prompt_tokens", 0), "completion_tokens": stats.get("completion_tokens", 0),
+        "reasoning_tokens": stats.get("reasoning_tokens", 0), "api_seconds": round(stats.get("seconds", 0.0), 1),
+        "api_errors": stats.get("errors", [])[-5:],
+        "ask_calls": len(asks), "user_questions": routes.get("user", 0),
+        "gate_counts": dict(Counter(x["gate"] for x in asks if "gate" in x)), "routes": dict(routes), "asks": asks,
+        "patch_files": sorted(split_diff(patch)), "patch_lines": patch.count("\n"), "dropped_test_files": dropped,
+        "run_minutes": round((time.time() - t0) / 60, 2),
+    })
+    if a.setting != "full":
+        messages = redact(messages, t["short_issue"], a.instance)
+    (out / "trajectory.json").write_text(json.dumps(messages, indent=1))
+    (out / "patch.diff").write_text(patch)
+    pred = {"instance_id": a.instance, "model_name_or_path": f"askgate-pilot__{a.setting}", "model_patch": patch}
+    (out / "pred.jsonl").write_text(json.dumps(pred) + "\n")
+    (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    log(f"done: {meta['exit_status']}, {meta.get('steps')} steps, {meta['api_calls']} API calls, "
+        f"{meta['user_questions']} user questions, patch {meta['patch_lines']} lines {meta['patch_files']}")
+
+
+if __name__ == "__main__":
+    main()

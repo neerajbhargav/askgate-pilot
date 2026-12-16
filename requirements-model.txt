@@ -1,0 +1,5 @@
+# Only for the askgate setting with --gate-backend model (CPU). Install torch first:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+transformers>=4.51
+peft>=0.15
+safetensors

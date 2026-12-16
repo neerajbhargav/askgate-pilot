@@ -1,0 +1,128 @@
+# askgate pilot
+
+Does a small "should I ask?" gate help a coding agent when the task description
+leaves things out? This repo runs that test for $0: GitHub-hosted runners do the
+work, a free NVIDIA endpoint is the coding model, and the official SWE-bench
+harness grades the fixes.
+
+## The question
+
+Coding agents get vague tasks. They can guess (and break the fix), ask the user
+(which costs the user's time), or look the answer up in the repo. **askgate** is a
+0.6B model that makes that call for one question at a time: **use** what a search
+found, **ask** the user, or **assume** a safe default and say so.
+
+The pilot measures two things per setting: how many tasks the agent resolves, and
+how many questions reach the user.
+
+## Settings
+
+| setting | the agent sees | asking |
+|---|---|---|
+| `full` | the original GitHub issue | none |
+| `hidden` | a shortened issue with details removed | none |
+| `ask` | the shortened issue | `ask_user "..."` goes straight to the simulated user |
+| `askgate` | the shortened issue | `ask_user "..."` goes through the gate first |
+
+In `askgate`, the gate searches the repository (BM25 over 15-line chunks of the
+tracked files) and decides:
+
+- **use**: the agent gets the top search hit; the user is not bothered.
+- **ask**: the question goes to the simulated user.
+- **assume**: the agent is told to state an assumption and continue.
+
+A run counts **user questions** (questions that reached the user) separately from
+`ask_user` calls. Each run allows at most 5 `ask_user` calls.
+
+**The simulated user** knows only the original issue. It cuts the issue into
+pieces (code blocks, tracebacks, paragraphs), types each piece (error, repro,
+behavior, env, context) and answers with the piece(s) that best match the
+question: BM25 on the question's words plus a bonus when the piece is the kind of
+thing asked for ("the traceback" matches error pieces). If nothing matches it
+says it doesn't know. No model is involved, so answers are free and repeatable.
+
+## Gate backends
+
+- `rule`: word overlap between the question and the search hits, threshold 0.12
+  (the askgate baseline). No dependencies.
+- `model`: Qwen3-0.6B plus the askgate LoRA adapter, run on CPU with transformers.
+  The adapter is trained with MLX; `scripts/convert_mlx_adapter.py` turns it into a
+  PEFT adapter. `scripts/parity_check.py` checks the conversion: on 10 test prompts
+  the transformers copy matched MLX within 0.0173 probability (mean 0.0095) and
+  picked the same label 10/10. No weights are published in this repo.
+
+## The agent
+
+`pilot/agent.py` is a small bash-only loop in the style of
+[mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (MIT), whose
+SWE-bench prompts it adapts: one model call per step, one bash command per
+response, each command run in a fresh subshell inside the task's SWE-bench
+Docker image. The submitted patch is `git diff` of tracked files, with changes to
+test files dropped. Settings differ only in the task text and the `ask_user`
+section of the prompt.
+
+## Data
+
+Nothing from the datasets is stored here. Jobs download them at run time, pinned
+to a dataset commit (`pilot/data.py`):
+
+- [cmu-lti/interactive-swe](https://huggingface.co/datasets/cmu-lti/interactive-swe)
+  (Ambig-SWE; Vijayvargiya et al., 2025): shortened issues for SWE-bench Verified.
+  It has no license on Hugging Face, so uploaded trajectories replace the
+  shortened issue with a placeholder and a hash.
+- [SWE-bench/SWE-bench_Verified](https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified):
+  Docker images, test scripts and log parsers for grading.
+
+`tasks/pilot50.json` lists 50 tasks (seed 0, stratified by project) from the six
+projects the gate never saw in training or tuning: sympy 25, sphinx 15, pytest 6,
+requests 3, seaborn 1 (flask has one task in the pool and got none). All 50
+images exist on Docker Hub. `tasks/smoke.json` is two quick ones.
+`python scripts/make_tasks.py` rebuilds both lists.
+
+## Running it
+
+Needs one repository secret, `NVIDIA_API_KEY` (free at build.nvidia.com). The free
+tier allows 40 requests per minute per account, shared by everything using the
+key. Each job gets `rpm / max_parallel` and spaces its own requests; 429 and 503
+answers are retried with backoff. Only one pilot runs at a time (workflow
+concurrency group).
+
+```bash
+# pipeline check: reference patches, no model calls
+gh workflow run pilot.yml -f tasks=smoke -f agent=gold
+
+# smoke test
+gh workflow run pilot.yml -f tasks=smoke -f rpm=6 -f max_parallel=4 -f step_limit=35
+
+# full pilot with the rule gate: 50 tasks x 4 settings = 200 runs
+gh workflow run pilot.yml -f tasks=pilot50 -f rpm=30 -f max_parallel=10 -f step_limit=50
+
+# full pilot with the trained gate (adapter packed as a .tar.gz at a URL you control)
+gh workflow run pilot.yml -f tasks=pilot50 -f settings=askgate -f gate_backend=model \
+  -f gate_adapter=https://example.com/askgate-peft.tar.gz -f rpm=30 -f max_parallel=10 -f step_limit=50
+```
+
+Each job uploads `run-<task>__<setting>` with the trajectory, the patch, the
+prediction file, `meta.json` (steps, API calls, tokens, user questions, gate
+decisions) and `grade.json` (SWE-bench resolved or not, plus harness logs). The
+`summary` job merges them into `summary.json` and a table on the run page.
+
+## Layout
+
+```
+pilot/data.py        download + pin the datasets
+pilot/agent.py       the agent loop, container wrapper, patch extraction
+pilot/llm.py         NVIDIA client with rate limiter and retries
+pilot/user.py        simulated user
+pilot/repo_index.py  repo search for the gate
+pilot/gate.py        rule and model gate backends
+pilot/prompt.py      the askgate prompt (identical to training)
+pilot/run.py         one task x one setting
+pilot/grade.py       SWE-bench harness wrapper
+pilot/summarize.py   merge results
+scripts/             task list, job matrix, model probe, adapter conversion, parity check
+```
+
+## License
+
+MIT, for the code in this repository. Datasets and models keep their own terms.

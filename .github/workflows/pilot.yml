@@ -1,0 +1,149 @@
+name: pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "Task list: smoke (2 tasks) or pilot50 (50 tasks)"
+        type: choice
+        options: [smoke, pilot50]
+        default: smoke
+      settings:
+        description: "Comma-separated settings: full, hidden, ask, askgate"
+        default: "full,hidden,ask,askgate"
+      model:
+        description: "Coding model on build.nvidia.com (OpenAI-compatible)"
+        default: "nvidia/nemotron-3-ultra-550b-a55b"
+      rpm:
+        description: "Total requests per minute across all jobs (free tier is 40 per account, shared)"
+        default: "30"
+      max_parallel:
+        description: "Jobs at once; each job gets rpm / max_parallel"
+        default: "4"
+      step_limit:
+        description: "Model calls per run (one per agent step)"
+        default: "50"
+      gate_backend:
+        description: "askgate setting: rule (word overlap) or model (Qwen3-0.6B + askgate LoRA on CPU)"
+        type: choice
+        options: [rule, model]
+        default: rule
+      gate_adapter:
+        description: "model backend only: URL of a .tar.gz holding adapter_config.json + adapter_model.safetensors (PEFT)"
+        default: ""
+      agent:
+        description: "model = run the agent; gold = pipeline check with the reference patch (no API calls)"
+        type: choice
+        options: [model, gold]
+        default: model
+
+# One pilot at a time, so the shared free-tier budget is never exceeded.
+concurrency:
+  group: nvidia-free-tier
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      per_job_rpm: ${{ steps.plan.outputs.per_job_rpm }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          TASKS: ${{ inputs.tasks }}
+          SETTINGS: ${{ inputs.settings }}
+          RPM: ${{ inputs.rpm }}
+          MAX_PARALLEL: ${{ inputs.max_parallel }}
+        run: |
+          python3 scripts/make_matrix.py --tasks "$TASKS" --settings "$SETTINGS" --rpm "$RPM" --max-parallel "$MAX_PARALLEL" | tee -a "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PILOT_CACHE: data
+      INSTANCE: ${{ matrix.instance_id }}
+      SETTING: ${{ matrix.setting }}
+      IMAGE: ${{ matrix.image }}
+      NAME: ${{ matrix.name }}
+      MODEL: ${{ inputs.model }}
+      JOB_RPM: ${{ needs.plan.outputs.per_job_rpm }}
+      STEP_LIMIT: ${{ inputs.step_limit }}
+      GATE_BACKEND: ${{ inputs.gate_backend }}
+      GATE_ADAPTER_URL: ${{ inputs.gate_adapter }}
+      AGENT: ${{ inputs.agent }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          if [ "$GATE_BACKEND" = "model" ] && [ "$SETTING" = "askgate" ]; then
+            pip install torch --index-url https://download.pytorch.org/whl/cpu
+            pip install -r requirements-model.txt
+          fi
+      - name: Fetch gate adapter
+        if: inputs.gate_backend == 'model' && matrix.setting == 'askgate'
+        run: |
+          test -n "$GATE_ADAPTER_URL" || { echo "gate_adapter URL is required for the model backend"; exit 1; }
+          mkdir -p adapter && curl -fsSL "$GATE_ADAPTER_URL" | tar xz -C adapter
+          find adapter -maxdepth 2 -type f | head
+      - name: Pull SWE-bench image
+        run: time docker pull -q "$IMAGE"
+      - name: Run agent
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          ADAPTER=""
+          if [ -d adapter ]; then ADAPTER=$(dirname "$(find adapter -name adapter_config.json | head -1)"); fi
+          python -m pilot.run --instance "$INSTANCE" --setting "$SETTING" --model "$MODEL" --rpm "$JOB_RPM" \
+            --step-limit "$STEP_LIMIT" --gate-backend "$GATE_BACKEND" ${ADAPTER:+--gate-adapter "$ADAPTER"} \
+            --agent "$AGENT" --out "out/$NAME"
+      - name: Grade with the SWE-bench harness
+        if: always()
+        run: python -m pilot.grade --out "out/$NAME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: run-${{ matrix.name }}
+          path: out/${{ matrix.name }}
+          retention-days: 30
+
+  summary:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: run-*
+          path: artifacts
+      - name: Merge results
+        run: |
+          python3 -m pilot.summarize --artifacts artifacts --out summary \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> "$GITHUB_STEP_SUMMARY"
+          cat summary/summary.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: summary
+          path: summary
