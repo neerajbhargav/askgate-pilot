@@ -83,6 +83,8 @@ class ModelGate:
     def decide(self, task: str, question: str, snippets: list[dict]) -> tuple[str, dict]:
         p = self.probs(build_prompt(task, question, snippets))
         scores = [math.log(max(x, 1e-9)) + o for x, o in zip(p, self.offsets)]
+        if not snippets:
+            scores[0] = -math.inf                                   # nothing found: "use" is impossible
         label = LABELS[max(range(3), key=lambda i: scores[i])]
         info = {"probs": dict(zip(LABELS, [round(x, 4) for x in p]))}
         if label == "use" and snippets:
