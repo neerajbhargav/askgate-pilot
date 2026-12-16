@@ -12,7 +12,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-ORDER = {"full": 0, "hidden": 1, "ask": 2, "askgate": 3}
+ORDER = {"full": 0, "hidden": 1, "ask": 2, "askgate/rule": 3, "askgate/model": 4}
 
 
 def main():
@@ -28,7 +28,8 @@ def main():
         g = json.loads(gp.read_text()) if gp.exists() else {"status": "no_grade", "resolved": False}
         rows.append({
             "instance_id": m["instance_id"], "repo": m["repo"], "difficulty": m.get("difficulty"),
-            "setting": m["setting"], "agent": m.get("agent"), "model": m.get("model"),
+            "setting": m["setting"] + (f"/{m.get('gate_backend')}" if m["setting"] == "askgate" else ""),
+            "agent": m.get("agent"), "model": m.get("model"),
             "resolved": bool(g.get("resolved")), "grade_status": g.get("status"),
             "exit_status": m.get("exit_status"), "steps": m.get("steps"),
             "api_calls": m.get("api_calls", 0), "api_retries": m.get("api_retries", 0),
@@ -57,7 +58,7 @@ def main():
               "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         gc = r["gate_counts"]
-        gate = f"{gc.get('use', 0)}/{gc.get('ask', 0)}/{gc.get('assume', 0)}" if r["setting"] == "askgate" else ""
+        gate = f"{gc.get('use', 0)}/{gc.get('ask', 0)}/{gc.get('assume', 0)}" if r["setting"].startswith("askgate") else ""
         lines.append(f"| {r['instance_id']} | {r['setting']} | {'yes' if r['resolved'] else 'no'} ({r['grade_status']}) | "
                      f"{r['exit_status']} | {r['steps']} | {r['user_questions']} | {r['ask_calls']} | {gate} | "
                      f"{r['api_calls']} | {r['api_retries']} | {r['minutes']} |")
