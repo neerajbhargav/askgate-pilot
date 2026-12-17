@@ -81,7 +81,8 @@ flask), restricted to the 96 tasks where askgate's extractor found at least one
 missing error, reproducer or behavior detail in the short issue
 (`tasks/gap_ids.json`). A task whose short issue keeps everything important
 can't show a difference between asking and not asking, so those are left out.
-Every task's SWE-bench image exists on Docker Hub.
+Every task's SWE-bench image exists on Docker Hub. `tasks/smoke.json` is two
+quick ones. `python scripts/make_tasks.py --only tasks/gap_ids.json` rebuilds both lists.
 
 ## Running it
 
