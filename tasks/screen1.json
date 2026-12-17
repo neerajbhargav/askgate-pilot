@@ -1,0 +1,122 @@
+{
+ "meta": {
+  "n": 16,
+  "rule": "full-setting screen 1: pilot50 tasks rated <15 min fix whose reference patch passes (tasks/gold_pass.json), pilot50 order",
+  "source": "local/screen/easy_ids.json",
+  "missing_images": []
+ },
+ "tasks": [
+  {
+   "instance_id": "psf__requests-5414",
+   "repo": "psf/requests",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.psf_1776_requests-5414:latest",
+   "image_bytes": 1025884983
+  },
+  {
+   "instance_id": "pytest-dev__pytest-10081",
+   "repo": "pytest-dev/pytest",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-10081:latest",
+   "image_bytes": 1029043916
+  },
+  {
+   "instance_id": "pytest-dev__pytest-7205",
+   "repo": "pytest-dev/pytest",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-7205:latest",
+   "image_bytes": 1026041164
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-10449",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-10449:latest",
+   "image_bytes": 1104252831
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-7454",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-7454:latest",
+   "image_bytes": 1097165113
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-7889",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-7889:latest",
+   "image_bytes": 1097930170
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-8459",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-8459:latest",
+   "image_bytes": 1098788610
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-8595",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-8595:latest",
+   "image_bytes": 1097608703
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-9281",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-9281:latest",
+   "image_bytes": 1099706876
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-9367",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-9367:latest",
+   "image_bytes": 1100119854
+  },
+  {
+   "instance_id": "sphinx-doc__sphinx-9698",
+   "repo": "sphinx-doc/sphinx",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-9698:latest",
+   "image_bytes": 1102188997
+  },
+  {
+   "instance_id": "sympy__sympy-12481",
+   "repo": "sympy/sympy",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-12481:latest",
+   "image_bytes": 1062779602
+  },
+  {
+   "instance_id": "sympy__sympy-15345",
+   "repo": "sympy/sympy",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-15345:latest",
+   "image_bytes": 1074626762
+  },
+  {
+   "instance_id": "sympy__sympy-15809",
+   "repo": "sympy/sympy",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-15809:latest",
+   "image_bytes": 1075225015
+  },
+  {
+   "instance_id": "sympy__sympy-16766",
+   "repo": "sympy/sympy",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-16766:latest",
+   "image_bytes": 1077644944
+  },
+  {
+   "instance_id": "sympy__sympy-17655",
+   "repo": "sympy/sympy",
+   "difficulty": "<15 min fix",
+   "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-17655:latest",
+   "image_bytes": 1081574141
+  }
+ ]
+}
