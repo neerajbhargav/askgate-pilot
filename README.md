@@ -76,10 +76,12 @@ to a dataset commit (`pilot/data.py`):
   Docker images, test scripts and log parsers for grading.
 
 `tasks/pilot50.json` lists 50 tasks (seed 0, stratified by project) from the six
-projects the gate never saw in training or tuning: sympy 25, sphinx 15, pytest 6,
-requests 3, seaborn 1 (flask has one task in the pool and got none). All 50
-images exist on Docker Hub. `tasks/smoke.json` is two quick ones.
-`python scripts/make_tasks.py` rebuilds both lists.
+projects the gate never trained on (sympy, sphinx, pytest, requests, seaborn,
+flask), restricted to the 96 tasks where askgate's extractor found at least one
+missing error, reproducer or behavior detail in the short issue
+(`tasks/gap_ids.json`). A task whose short issue keeps everything important
+can't show a difference between asking and not asking, so those are left out.
+Every task's SWE-bench image exists on Docker Hub.
 
 ## Running it
 

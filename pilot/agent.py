@@ -132,13 +132,13 @@ Your changes to existing files in /testbed (`git diff`) are submitted. New files
 
 ASK_SECTION = """
 ## Asking the user
-The PR description may leave out details that only the user who reported the problem knows, such as the exact error, how to reproduce it, or the expected behavior. If such a detail is missing and you cannot find it yourself, you may ask the user one question by making this your only command:
+This PR description was written in a hurry and may be missing details that only the person who reported the problem knows: the exact error or traceback, code that reproduces the problem, the output they get, what they expected instead, or their versions. Before you change any code, check whether a detail like that is missing. If it is and you cannot find it in the repository, ask the user by making this your only command:
 
 ```bash
 ask_user "your question"
 ```
 
-The user can only answer from what they experienced; they cannot see your environment or the code. Ask only when it matters. You can ask at most {max_questions} questions.
+Ask one specific question per command. The user can only answer from what they experienced; they cannot see your environment or the code. You can ask at most {max_questions} questions.
 """
 
 OBSERVATION = "<returncode>{rc}</returncode>\n<output>\n{output}</output>"

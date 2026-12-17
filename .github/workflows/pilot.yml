@@ -22,7 +22,7 @@ on:
         default: "4"
       step_limit:
         description: "Model calls per run (one per agent step)"
-        default: "50"
+        default: "60"
       gate_backend:
         description: "askgate setting: rule (word overlap) or model (Qwen3-0.6B + askgate LoRA on CPU)"
         type: choice
