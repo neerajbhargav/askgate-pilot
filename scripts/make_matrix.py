@@ -8,6 +8,7 @@ using the same key).
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
@@ -23,7 +24,11 @@ if bad:
     raise SystemExit(f"unknown settings: {bad}")
 if a.rpm > 36:
     raise SystemExit("rpm above 36 leaves no headroom under the 40/minute free-tier cap")
+if not re.fullmatch(r"[A-Za-z0-9_-]+", a.tasks) or not Path(f"tasks/{a.tasks}.json").exists():
+    raise SystemExit(f"no task list tasks/{a.tasks}.json")
 tasks = json.loads(Path(f"tasks/{a.tasks}.json").read_text())["tasks"]
+if not tasks:
+    raise SystemExit(f"tasks/{a.tasks}.json has no tasks")
 include = [{"instance_id": t["instance_id"], "setting": s, "image": t["image"], "name": f"{t['instance_id']}__{s}"}
            for t in tasks for s in settings]
 per_job = a.rpm / max(1, min(a.max_parallel, len(include)))

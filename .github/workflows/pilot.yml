@@ -4,9 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tasks:
-        description: "Task list: smoke (2 tasks) or pilot50 (50 tasks)"
-        type: choice
-        options: [smoke, pilot50]
+        description: "Task list name in tasks/: smoke (2), pilot50 (50), gap96 (all 96 gap tasks), or any other tasks/NAME.json"
         default: smoke
       settings:
         description: "Comma-separated settings: full, hidden, ask, askgate"
@@ -74,7 +72,8 @@ jobs:
     needs: plan
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # At a low per-job rpm, 60 calls plus 429 retries can take over 2 hours.
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.max_parallel) }}
