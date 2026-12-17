@@ -34,6 +34,11 @@ on:
       gate_offsets:
         description: 'model backend only: JSON log-prob offsets from calibration, e.g. {"use":0,"ask":-0.3,"assume":-0.6}'
         default: ""
+      clarify:
+        description: "ask/askgate: first = one clarify turn before any command (up to 3 Q: lines, routed like ask_user); off = original behavior"
+        type: choice
+        options: ["first", "off"]
+        default: first
       agent:
         description: "model = run the agent; gold = pipeline check with the reference patch (no API calls)"
         type: choice
@@ -87,6 +92,7 @@ jobs:
       GATE_BACKEND: ${{ inputs.gate_backend }}
       GATE_ADAPTER_URL: ${{ inputs.gate_adapter }}
       GATE_OFFSETS: ${{ inputs.gate_offsets }}
+      CLARIFY: ${{ inputs.clarify }}
       AGENT: ${{ inputs.agent }}
     steps:
       - uses: actions/checkout@v4
@@ -125,7 +131,7 @@ jobs:
           if [ -d adapter ]; then ADAPTER=$(dirname "$(find adapter -name adapter_config.json | head -1)"); fi
           python -m pilot.run --instance "$INSTANCE" --setting "$SETTING" --model "$MODEL" --rpm "$JOB_RPM" \
             --step-limit "$STEP_LIMIT" --gate-backend "$GATE_BACKEND" ${ADAPTER:+--gate-adapter "$ADAPTER"} \
-            ${GATE_OFFSETS:+--gate-offsets "$GATE_OFFSETS"} \
+            ${GATE_OFFSETS:+--gate-offsets "$GATE_OFFSETS"} --clarify "${CLARIFY:-first}" \
             --agent "$AGENT" --out "out/$NAME"
       - name: Grade with the SWE-bench harness
         if: ${{ !cancelled() }}

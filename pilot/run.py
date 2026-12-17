@@ -6,6 +6,10 @@ Settings
   ask      shortened issue + ask_user, answered by the simulated user
   askgate  shortened issue + ask_user, routed through the gate first
 
+--clarify first (default) gives ask and askgate one clarify turn before any command
+runs: up to 3 "Q: " questions, routed like ask_user, answered in one message.
+--clarify off is the original behavior (earlier runs used it).
+
 Usage:
   python -m pilot.run --instance sympy__sympy-20590 --setting askgate --model nvidia/nemotron-3-ultra-550b-a55b \
       --rpm 7.5 --step-limit 50 --gate-backend rule --out out/sympy__sympy-20590__askgate
@@ -30,6 +34,21 @@ SETTINGS = ("full", "hidden", "ask", "askgate")
 
 def log(msg: str):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def ask_stats(asks: list[dict]) -> dict:
+    """Question counts for meta.json. Records without a phase (older runs) are ask_user calls."""
+    routes = Counter(x.get("route") for x in asks)
+    clar = [x for x in asks if x.get("phase") == "clarify"]
+    return {
+        "ask_calls": sum(1 for x in asks if x.get("phase", "loop") == "loop"),   # ask_user commands
+        "clarify_questions": len(clar),
+        "clarify_to_user": sum(1 for x in clar if x.get("route") == "user"),
+        "user_questions": routes.get("user", 0),                                # both phases
+        "gate_counts": dict(Counter(x["gate"] for x in asks if "gate" in x)),
+        "routes": dict(routes),
+        "asks": asks,
+    }
 
 
 def ensure_image(image: str) -> float:
@@ -85,7 +104,7 @@ def execute(a, t, task_text: str, meta: dict):
             llm = LLM(a.model, rpm=a.rpm, temperature=a.temperature, max_tokens=a.max_tokens,
                       max_calls=a.step_limit)
             agent = Agent(llm, box, task_text, a.setting, a.step_limit, user=user, gate=gate, search=search,
-                          gate_task=t["short_issue"], max_questions=a.max_questions, log=log)
+                          gate_task=t["short_issue"], max_questions=a.max_questions, clarify=a.clarify, log=log)
             try:
                 meta.update(agent.run())
             except KeyboardInterrupt:          # workflow cancelled (SIGINT/SIGTERM): keep what we have
@@ -96,7 +115,8 @@ def execute(a, t, task_text: str, meta: dict):
                 meta.update({"exit_status": "harness_error", "error": traceback.format_exc()[-3000:]})
                 log("agent crashed:\n" + meta["error"])
             messages, stats, asks = agent.messages, llm.stats, agent.asks
-            meta.update({"format_errors": agent.format_errors, "timeouts": agent.timeouts})
+            meta.update({"format_errors": agent.format_errors, "timeouts": agent.timeouts,
+                         "clarify_turn": agent.clarify})
         patch, dropped = current_patch(box, baseline)
     finally:
         box.close()
@@ -107,9 +127,7 @@ def _interrupt(signum, frame):
     raise KeyboardInterrupt(f"signal {signum}")
 
 
-def main():
-    import signal
-    signal.signal(signal.SIGTERM, _interrupt)        # Actions sends SIGINT, then SIGTERM, on cancel
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--instance", required=True)
     ap.add_argument("--setting", required=True, choices=SETTINGS)
@@ -122,9 +140,17 @@ def main():
     ap.add_argument("--gate-backend", default="rule", choices=("rule", "model"))
     ap.add_argument("--gate-adapter", default=None)
     ap.add_argument("--gate-offsets", default=None, help='JSON, e.g. {"use":0,"ask":-0.3,"assume":-0.6}')
+    ap.add_argument("--clarify", default="first", choices=("first", "off"),
+                    help="ask/askgate: first = one clarify turn (up to 3 Q: lines) before any command; off = original behavior")
     ap.add_argument("--agent", default="model", choices=("model", "gold"))
     ap.add_argument("--out", required=True)
-    a = ap.parse_args()
+    return ap
+
+
+def main():
+    import signal
+    signal.signal(signal.SIGTERM, _interrupt)        # Actions sends SIGINT, then SIGTERM, on cancel
+    a = build_parser().parse_args()
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -133,6 +159,7 @@ def main():
     meta = {"instance_id": a.instance, "repo": t["repo"], "difficulty": t["difficulty"], "setting": a.setting,
             "agent": a.agent, "model": a.model if a.agent == "model" else "gold", "temperature": a.temperature,
             "step_limit": a.step_limit, "rpm": a.rpm, "gate_backend": a.gate_backend if a.setting == "askgate" else None,
+            "clarify": a.clarify if a.setting in ("ask", "askgate") and a.agent == "model" else None,
             "image": t["image"], "datasets": {"ambig": data.AMBIG[:2], "verified": data.VERIFIED[:2]}}
     t0 = time.time()
     messages, stats, asks, patch, dropped, failed = [], {}, [], "", [], None
@@ -143,14 +170,12 @@ def main():
         failed = f"{type(e).__name__}: {e}"
         meta.update({"exit_status": "harness_error", "error": traceback.format_exc()[-3000:]})
         log(f"harness error: {failed}")
-    routes = Counter(x.get("route") for x in asks)
     meta.update({
         "api_calls": stats.get("calls", 0), "api_attempts": stats.get("attempts", 0), "api_retries": stats.get("retries", 0),
         "prompt_tokens": stats.get("prompt_tokens", 0), "completion_tokens": stats.get("completion_tokens", 0),
         "reasoning_tokens": stats.get("reasoning_tokens", 0), "api_seconds": round(stats.get("seconds", 0.0), 1),
         "api_errors": stats.get("errors", [])[-5:],
-        "ask_calls": len(asks), "user_questions": routes.get("user", 0),
-        "gate_counts": dict(Counter(x["gate"] for x in asks if "gate" in x)), "routes": dict(routes), "asks": asks,
+        **ask_stats(asks),
         "patch_files": sorted(split_diff(patch)), "patch_lines": patch.count("\n"), "dropped_test_files": dropped,
         "run_minutes": round((time.time() - t0) / 60, 2),
     })
@@ -162,7 +187,8 @@ def main():
     (out / "pred.jsonl").write_text(json.dumps(pred) + "\n")
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     log(f"done: {meta['exit_status']}, {meta.get('steps')} steps, {meta['api_calls']} API calls, "
-        f"{meta['user_questions']} user questions, patch {meta['patch_lines']} lines {meta['patch_files']}")
+        f"{meta['user_questions']} user questions ({meta['clarify_to_user']} from the clarify turn), "
+        f"patch {meta['patch_lines']} lines {meta['patch_files']}")
     if failed:
         raise SystemExit(1)
 

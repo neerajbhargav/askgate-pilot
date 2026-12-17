@@ -31,8 +31,22 @@ tracked files) and decides:
 - **ask**: the question goes to the simulated user.
 - **assume**: the agent is told to state an assumption and continue.
 
+**Clarify turn** (`clarify=first`, the default for `ask` and `askgate`). Left to
+itself the coding model never called `ask_user` (0 calls in the 8 runs of the first
+two smoke tests that allowed it, 4 of them on tasks with real gaps). So the first model call in these settings is a clarify
+turn: before any command runs, the agent is asked what it needs from the issue's
+author that it can't find in the repository, and answers with up to 3 `Q: ` lines
+or `NONE`. Nothing in that reply is executed; a reply with neither is treated as
+`NONE` and logged. Each question is routed exactly like an `ask_user` call (in
+`askgate`: use returns the top repository hit, ask goes to the simulated user,
+assume tells the agent to pick a default and state it), all answers come back in
+one message, and the normal loop follows with `ask_user` still available. The
+clarify turn counts as one of the run's steps, and its questions count against the
+same question limit. `clarify=off` is the original behavior, which every run
+before Dec 17 used. `full` and `hidden` never get a clarify turn.
+
 A run counts **user questions** (questions that reached the user) separately from
-`ask_user` calls. Each run allows at most 5 `ask_user` calls. The graded patch is the diff of
+`ask_user` calls. Each run allows at most 5 questions (clarify turn plus `ask_user`). The graded patch is the diff of
 tracked non-test files when the run ends, whether the agent submitted or ran out
 of steps.
 
@@ -96,8 +110,8 @@ concurrency group).
 # pipeline check: reference patches, no model calls
 gh workflow run pilot.yml -f tasks=smoke -f agent=gold
 
-# smoke test (2 tasks x 4 settings)
-gh workflow run pilot.yml -f tasks=smoke -f rpm=5 -f max_parallel=4 -f step_limit=35
+# smoke test (2 tasks x 4 settings); add -f clarify=off for the original ask path
+gh workflow run pilot.yml -f tasks=smoke -f rpm=12 -f max_parallel=8 -f step_limit=60
 
 # full pilot with the rule gate: 50 tasks x 4 settings = 200 runs, up to 12,000 model calls
 gh workflow run pilot.yml -f tasks=pilot50 -f rpm=30 -f max_parallel=10 -f step_limit=60
@@ -114,8 +128,8 @@ local/peft`, check it with `scripts/parity_check.py`, then
 `tar czf askgate-peft.tar.gz -C local/peft adapter_config.json adapter_model.safetensors`.
 
 Each job uploads `run-<task>__<setting>` with the trajectory, the patch, the
-prediction file, `meta.json` (steps, API calls, tokens, user questions, gate
-decisions) and `grade.json` (SWE-bench resolved or not, plus harness logs). The
+prediction file, `meta.json` (steps, API calls, tokens, every question with its
+phase, gate label and route, and the clarify turn's parse) and `grade.json` (SWE-bench resolved or not, plus harness logs). The
 `summary` job merges them into `summary.json` and a table on the run page.
 
 ## Smoke test, Dec 16 2026
@@ -142,6 +156,12 @@ never called `ask_user` in the runs where it could; for requests-1142 the short
 issue is nearly the whole original (360 vs 381 characters), so there was little to
 ask about. Whether the agent asks on tasks with real gaps is still untested.
 
+A second smoke run ([49958955055](https://github.com/neerajbhargav/askgate-pilot/actions/runs/49958955055))
+used two tasks with real gaps (psf__requests-1724, pytest-dev__pytest-7205), `ask`
+and `askgate` only, 60 steps, 5 requests/minute: 0 of 4 resolved, every run hit
+the step limit, and `ask_user` was never called even though the prompt told the
+agent to ask before changing code. That is why the clarify turn exists.
+
 ## Layout
 
 ```
@@ -156,6 +176,7 @@ pilot/run.py         one task x one setting
 pilot/grade.py       SWE-bench harness wrapper
 pilot/summarize.py   merge results
 scripts/             task list, job matrix, model probe, adapter conversion, parity check
+tests/               agent routing tests with a mock model (python -m unittest discover -s tests)
 ```
 
 ## License

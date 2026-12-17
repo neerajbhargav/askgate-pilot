@@ -45,7 +45,9 @@ class LLM:
     def chat(self, messages: list[dict], tries: int = 8) -> dict:
         if self.max_calls is not None and self.stats["calls"] >= self.max_calls:
             raise RuntimeError("API call budget for this job is used up")
-        body = json.dumps({"model": self.model, "messages": messages, "temperature": self.temperature,
+        # Only role and content go to the API; the agent keeps trajectory notes ("clarify", "ask") on messages.
+        payload = [{"role": m["role"], "content": m["content"]} for m in messages]
+        body = json.dumps({"model": self.model, "messages": payload, "temperature": self.temperature,
                            "max_tokens": self.max_tokens}).encode()
         delay = 10.0
         for attempt in range(tries):

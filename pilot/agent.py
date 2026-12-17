@@ -12,6 +12,13 @@ That command never reaches the container: the harness intercepts it.
            use    -> the agent gets the search hit; the user is not bothered
            ask    -> the simulated user answers
            assume -> the agent is told to state an assumption and continue
+
+With clarify="first" (ask and askgate only), the first model call is a clarify
+turn: before any command runs, the agent lists up to 3 questions for the issue's
+author as "Q: " lines, or NONE. Nothing from that reply is executed. Each question
+is routed exactly like an ask_user call (and counts against the same question
+limit), all answers come back in one message, and then the normal loop runs with
+ask_user still available. clarify="off" is the original behavior.
 """
 
 from __future__ import annotations
@@ -141,6 +148,19 @@ ask_user "your question"
 Ask one specific question per command. The user can only answer from what they experienced; they cannot see your environment or the code. You can ask at most {max_questions} questions.
 """
 
+# Appended to the first message when clarify="first". The reply is parsed, never run.
+CLARIFY = """
+
+<before_you_start>
+Before you run any command, answer one question: what do you need from the person who reported this problem that you cannot find in the repository yourself? The PR description above was shortened, so it may leave out the exact error or traceback, the code or command that reproduces the problem, the output they got, what they expected instead, or their versions.
+
+Reply with up to 3 lines, each starting with "Q: " followed by one specific question for that person, or reply with the single word NONE if nothing is missing. Do not include a bash block in this reply: nothing from it will be run. All answers come back in one message, and then you work on the task as usual, one command per response.
+</before_you_start>"""
+CLARIFY_ANSWERS = "Here is what came back for your questions.\n\n{answers}\n\n{next}"
+CLARIFY_NONE = "No questions were sent.\n\n{next}"
+CLARIFY_NEXT = "Now work on the task. From here on, every response needs a THOUGHT section and exactly one bash block."
+CLARIFY_MAX = 3
+
 OBSERVATION = "<returncode>{rc}</returncode>\n<output>\n{output}</output>"
 LONG_OBSERVATION = """<returncode>{rc}</returncode>
 <warning>
@@ -177,6 +197,43 @@ BLOCK = re.compile(r"```bash\s*\n(.*?)\n```", re.S)
 ASK = re.compile(r"(?:^|&&|;|\|\||\s)ask_user\b\s*(.*)", re.S)
 SUBMIT = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 TESTFILE = re.compile(r"(^|/)(tests?|testing)/|(^|/)test_[^/]*\.py$|_tests?\.py$|(^|/)conftest\.py$")
+# A "Q: " line anywhere in the clarify reply; tolerates bullets, numbering and bold ("1. **Q:** ...", "Q2: ...").
+QLINE = re.compile(r"^[ \t>*_#+\-\d.)]*Q\s*\d*\s*\**\s*[:\uff1a]\**\s*(.*\S)\s*$", re.M)
+NONE_WORD = re.compile(r"(?<![A-Za-z])NONE(?![A-Za-z])")
+
+
+def unquote(raw: str) -> str:
+    """The question text of an ask_user argument."""
+    try:
+        return " ".join(shlex.split(raw)).strip()
+    except ValueError:
+        return raw.strip().strip("'\"")
+
+
+def parse_clarify(content: str, limit: int = CLARIFY_MAX) -> tuple[list[str], str]:
+    """Questions from a clarify-turn reply, and how they were found:
+    "questions"   Q: lines (anywhere in the reply; the first `limit` are kept)
+    "ask_user"    no Q: lines, but ask_user commands inside bash blocks (never executed)
+    "none"        the reply says NONE
+    "unparseable" none of the above; the caller treats it as NONE and logs it
+    """
+    qs: list[str] = []
+    for m in QLINE.finditer(content):
+        q = m.group(1).strip().strip("*").strip().strip('"').strip()
+        if q and re.sub(r"[^A-Za-z/]", "", q).upper() not in ("NONE", "NA", "N/A") and q[:1000] not in qs:
+            qs.append(q[:1000])
+    if qs:
+        return qs[:limit], "questions"
+    for block in BLOCK.findall(content):
+        m = ASK.search(block)
+        q = unquote(m.group(1))[:1000] if m else ""
+        if q and q not in qs:
+            qs.append(q)
+    if qs:
+        return qs[:limit], "ask_user"
+    if NONE_WORD.search(content) or re.sub(r"[^a-z]", "", content.lower()) == "none":
+        return [], "none"
+    return [], "unparseable"
 
 
 class Container:
@@ -254,49 +311,80 @@ def current_patch(box: Container, baseline: dict[str, str]) -> tuple[str, list[s
 class Agent:
     def __init__(self, llm, box: Container, task_text: str, setting: str, step_limit: int,
                  user=None, gate=None, search=None, gate_task: str | None = None, max_questions: int = 5,
-                 log=print):
+                 clarify: str = "off", log=print):
         self.llm, self.box, self.setting, self.step_limit = llm, box, setting, step_limit
         self.user, self.gate, self.search, self.gate_task = user, gate, search, gate_task
         self.max_questions, self.log = max_questions, log
+        if clarify not in ("first", "off"):
+            raise ValueError(f"clarify must be 'first' or 'off', not {clarify!r}")
+        self.clarify_mode = clarify if setting in ("ask", "askgate") else "off"   # full/hidden never clarify
         ask_section = ASK_SECTION.format(max_questions=max_questions) if setting in ("ask", "askgate") else ""
-        self.messages = [{"role": "system", "content": SYSTEM},
-                         {"role": "user", "content": INSTANCE.format(task=task_text.strip(), ask_section=ask_section,
-                                                                    steps=step_limit)}]
-        self.asks: list[dict] = []           # every ask_user call and what happened to it
+        instance = INSTANCE.format(task=task_text.strip(), ask_section=ask_section, steps=step_limit)
+        if self.clarify_mode == "first":
+            instance += CLARIFY
+        self.messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": instance}]
+        self.asks: list[dict] = []           # every question (clarify turn and ask_user) and what happened to it
+        self.clarify: dict | None = None     # the clarify turn's parse, once it has run
         self.format_errors = 0
         self.timeouts = 0
 
-    # --- ask_user handling ---
-    def handle_ask(self, raw: str) -> str:
-        try:
-            parts = shlex.split(raw)
-            question = " ".join(parts).strip()
-        except ValueError:
-            question = raw.strip().strip("'\"")
-        rec = {"question": question[:1000]}
+    # --- question routing (ask_user and the clarify turn) ---
+    def route(self, question: str, phase: str) -> tuple[dict, str]:
+        """Send one question where the setting says. Returns (record, reply shown to the agent)."""
+        rec = {"phase": phase, "question": question[:1000]}
         self.asks.append(rec)
         if not question:
             rec["route"] = "empty"
-            return 'Usage: ask_user "your question"'
+            return rec, 'Usage: ask_user "your question"'
         if len(self.asks) > self.max_questions:
             rec["route"] = "over_limit"
-            return "You have used all your questions. Continue with your best judgment."
+            return rec, "You have used all your questions. Continue with your best judgment."
         if self.setting == "askgate":
             snippets = self.search.search(question, k=3) if self.search else []
             label, info = self.gate.decide(self.gate_task, question, snippets)
             rec.update({"gate": label, "gate_info": info, "hits": [s["path"] for s in snippets]})
             if label == "use" and snippets:
                 s = snippets[info.get("snippet", 0)]
-                rec["route"] = "repo"
-                return ("The user was not asked. A search of the repository found this, which may answer your question:\n\n"
-                        f"[{s['path']}]\n{s['text']}")
+                rec.update({"route": "repo", "answer_from": s["path"]})
+                return rec, ("The user was not asked. A search of the repository found this, which may answer your question:\n\n"
+                             f"[{s['path']}]\n{s['text']}")
             if label == "assume":
                 rec["route"] = "assume"
-                return ("The user was not asked: this detail can be safely assumed. "
-                        "Choose a sensible default, state your assumption in your THOUGHT, and continue.")
+                return rec, ("The user was not asked: this detail can be safely assumed. "
+                             "Choose a sensible default, state your assumption in your THOUGHT, and continue.")
         a = self.user.answer(question)
         rec.update({"route": "user", "user_matched": a["matched"]})
-        return a["reply"]
+        return rec, a["reply"]
+
+    def handle_ask(self, raw: str) -> str:
+        return self.route(unquote(raw), "loop")[1]
+
+    def clarify_turn(self, content: str, resp: dict) -> str:
+        """Route the clarify reply's questions; return the one message that carries every answer."""
+        questions, how = parse_clarify(content)
+        self.clarify = {"mode": "first", "parse": how, "questions": questions,
+                        "bash_ignored": bool(BLOCK.findall(content)), "finish_reason": resp.get("finish_reason"),
+                        "routed": []}
+        if how == "unparseable":
+            self.log(f"clarify: reply has no Q: lines and no NONE; treated as NONE: {content[:300]!r}")
+        answers, first_asked = [], {}
+        for q in questions:
+            rec, reply = self.route(q, "clarify")
+            self.clarify["routed"].append({k: rec.get(k) for k in ("question", "route", "gate", "hits", "user_matched")
+                                           if k in rec})
+            if rec["route"] in ("user", "repo") and reply in first_asked:    # same pieces again: don't repeat them
+                reply = f'(The same as the answer to "{first_asked[reply]}" above.)'
+            else:
+                first_asked.setdefault(reply, q)
+            head = "The person who reported the issue answered:\n" if rec["route"] == "user" else ""
+            answers.append(f"Q: {q}\n{head}{reply}")
+        left = max(0, self.max_questions - len(self.asks))
+        more = " more" if self.asks else ""
+        nxt = CLARIFY_NEXT + (f" You can still ask up to {left}{more} question{'s' if left != 1 else ''} with ask_user."
+                              if left else " You have no questions left.")
+        if not answers:
+            return CLARIFY_NONE.format(next=nxt)
+        return CLARIFY_ANSWERS.format(answers="\n\n".join(answers), next=nxt)
 
     def observe(self, r: dict, command: str) -> str:
         if r.get("timeout"):
@@ -320,6 +408,15 @@ class Agent:
             steps += 1
             content = resp["content"]
             self.messages.append({"role": "assistant", "content": content})
+            if self.clarify_mode == "first" and self.clarify is None:
+                # Clarify turn: parse questions, run nothing. The extra "clarify" key is for the
+                # trajectory only (LLM.chat sends role and content).
+                answer = self.clarify_turn(content, resp)
+                self.messages.append({"role": "user", "content": answer, "clarify": self.clarify})
+                routes = ", ".join(f"{r['route']}" + (f"/{r['gate']}" if "gate" in r else "") for r in self.clarify["routed"])
+                self.log(f"step {steps}: clarify -> {self.clarify['parse']}, {len(self.clarify['questions'])} question(s)"
+                         + (f" [{routes}]" if routes else "") + f" ({resp['finish_reason']}, {resp['seconds']}s)")
+                continue
             blocks = BLOCK.findall(content)
             if not blocks:
                 self.format_errors += 1
@@ -333,8 +430,10 @@ class Agent:
                 self.log(f"step {steps}: submitted")
                 break
             ask = ASK.search(command) if self.setting in ("ask", "askgate") else None
+            extra = {}
             if ask:
                 obs = self.handle_ask(ask.group(1)) + note
+                extra = {"ask": self.asks[-1]}           # trajectory only, like "clarify" above
                 self.log(f"step {steps}: ask_user -> {self.asks[-1].get('route')}"
                          + (f" (gate={self.asks[-1].get('gate')})" if self.setting == "askgate" else ""))
             else:
@@ -344,5 +443,5 @@ class Agent:
             left = self.step_limit - steps
             if left == 5:
                 obs += "\n<warning>Only 5 responses left. Make sure your fix is in place and submit soon.</warning>"
-            self.messages.append({"role": "user", "content": obs})
+            self.messages.append({"role": "user", "content": obs, **extra})
         return {"exit_status": status, "steps": steps, "agent_seconds": round(time.time() - t0, 1)}
