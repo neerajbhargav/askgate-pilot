@@ -88,6 +88,9 @@ def execute(a, t, task_text: str, meta: dict):
                           gate_task=t["short_issue"], max_questions=a.max_questions, log=log)
             try:
                 meta.update(agent.run())
+            except KeyboardInterrupt:          # workflow cancelled (SIGINT/SIGTERM): keep what we have
+                meta.update({"exit_status": "cancelled", "steps": llm.stats["calls"]})
+                log("cancelled; saving partial trajectory and patch")
             except Exception:                  # keep the partial trajectory and whatever patch exists
                 import traceback
                 meta.update({"exit_status": "harness_error", "error": traceback.format_exc()[-3000:]})
@@ -100,7 +103,13 @@ def execute(a, t, task_text: str, meta: dict):
     return messages, stats, asks, patch, dropped
 
 
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
 def main():
+    import signal
+    signal.signal(signal.SIGTERM, _interrupt)        # Actions sends SIGINT, then SIGTERM, on cancel
     ap = argparse.ArgumentParser()
     ap.add_argument("--instance", required=True)
     ap.add_argument("--setting", required=True, choices=SETTINGS)

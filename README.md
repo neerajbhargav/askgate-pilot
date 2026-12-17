@@ -32,7 +32,9 @@ tracked files) and decides:
 - **assume**: the agent is told to state an assumption and continue.
 
 A run counts **user questions** (questions that reached the user) separately from
-`ask_user` calls. Each run allows at most 5 `ask_user` calls.
+`ask_user` calls. Each run allows at most 5 `ask_user` calls. The graded patch is the diff of
+tracked non-test files when the run ends, whether the agent submitted or ran out
+of steps.
 
 **The simulated user** knows only the original issue. It cuts the issue into
 pieces (code blocks, tracebacks, paragraphs), types each piece (error, repro,
@@ -91,21 +93,49 @@ concurrency group).
 # pipeline check: reference patches, no model calls
 gh workflow run pilot.yml -f tasks=smoke -f agent=gold
 
-# smoke test
-gh workflow run pilot.yml -f tasks=smoke -f rpm=6 -f max_parallel=4 -f step_limit=35
+# smoke test (2 tasks x 4 settings)
+gh workflow run pilot.yml -f tasks=smoke -f rpm=5 -f max_parallel=4 -f step_limit=35
 
-# full pilot with the rule gate: 50 tasks x 4 settings = 200 runs
-gh workflow run pilot.yml -f tasks=pilot50 -f rpm=30 -f max_parallel=10 -f step_limit=50
+# full pilot with the rule gate: 50 tasks x 4 settings = 200 runs, up to 12,000 model calls
+gh workflow run pilot.yml -f tasks=pilot50 -f rpm=30 -f max_parallel=10 -f step_limit=60
 
-# full pilot with the trained gate (adapter packed as a .tar.gz at a URL you control)
+# askgate with the trained gate (adapter packed as a .tar.gz at a URL you control)
 gh workflow run pilot.yml -f tasks=pilot50 -f settings=askgate -f gate_backend=model \
-  -f gate_adapter=https://example.com/askgate-peft.tar.gz -f rpm=30 -f max_parallel=10 -f step_limit=50
+  -f gate_adapter=https://example.com/askgate-peft.tar.gz \
+  -f gate_offsets='{"use":0,"ask":-0.3,"assume":-0.6}' -f rpm=30 -f max_parallel=10 -f step_limit=60
 ```
+
+Only run the pilot when nothing else is using the key, or lower `rpm` so the
+total stays under 40. To pack an adapter: `scripts/convert_mlx_adapter.py MLX_DIR
+local/peft`, check it with `scripts/parity_check.py`, then
+`tar czf askgate-peft.tar.gz -C local/peft adapter_config.json adapter_model.safetensors`.
 
 Each job uploads `run-<task>__<setting>` with the trajectory, the patch, the
 prediction file, `meta.json` (steps, API calls, tokens, user questions, gate
 decisions) and `grade.json` (SWE-bench resolved or not, plus harness logs). The
 `summary` job merges them into `summary.json` and a table on the run page.
+
+## Smoke test, Dec 16 2026
+
+Model `nvidia/nemotron-3-ultra-550b-a55b`, 5 requests/minute in total (the key
+was shared with another job), 35 steps per run, rule gate.
+[Run 49934522707](https://github.com/neerajbhargav/askgate-pilot/actions/runs/49934522707);
+three pytest runs were cancelled early to free the key.
+
+| task | setting | resolved | user questions | model calls | minutes |
+|---|---|---|---|---|---|
+| psf__requests-1142 | full | yes | 0 | 35 | 27.8 |
+| psf__requests-1142 | hidden | yes | 0 | 35 | 46.4 |
+| psf__requests-1142 | ask | yes | 0 | 35 | 48.3 |
+| psf__requests-1142 | askgate (rule) | yes | 0 | 35 | 50.0 |
+| pytest-dev__pytest-7432 | full | yes | 0 | 35 | 27.9 |
+
+What it showed: the harness, grading and summary work end to end (a gold-patch
+check also resolved 4/4). Every run used all 35 steps without submitting; the
+end-of-run diff was graded and was correct, so use 50 to 75 steps. The model
+never called `ask_user` in the runs where it could; for requests-1142 the short
+issue is nearly the whole original (360 vs 381 characters), so there was little to
+ask about. Whether the agent asks on tasks with real gaps is still untested.
 
 ## Layout
 

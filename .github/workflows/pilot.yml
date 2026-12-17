@@ -128,7 +128,7 @@ jobs:
             ${GATE_OFFSETS:+--gate-offsets "$GATE_OFFSETS"} \
             --agent "$AGENT" --out "out/$NAME"
       - name: Grade with the SWE-bench harness
-        if: always()
+        if: ${{ !cancelled() }}
         run: python -m pilot.grade --out "out/$NAME"
       - uses: actions/upload-artifact@v4
         if: always()
