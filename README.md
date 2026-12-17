@@ -43,7 +43,7 @@ assume tells the agent to pick a default and state it), all answers come back in
 one message, and the normal loop follows with `ask_user` still available. The
 clarify turn counts as one of the run's steps, and its questions count against the
 same question limit. `clarify=off` is the original behavior, which every run
-before Dec 17 used. `full` and `hidden` never get a clarify turn.
+before commit b5310d7 used. `full` and `hidden` never get a clarify turn.
 
 A run counts **user questions** (questions that reached the user) separately from
 `ask_user` calls. Each run allows at most 5 questions (clarify turn plus `ask_user`). The graded patch is the diff of
@@ -161,6 +161,22 @@ used two tasks with real gaps (psf__requests-1724, pytest-dev__pytest-7205), `as
 and `askgate` only, 60 steps, 5 requests/minute: 0 of 4 resolved, every run hit
 the step limit, and `ask_user` was never called even though the prompt told the
 agent to ask before changing code. That is why the clarify turn exists.
+
+A third smoke run ([49968284708](https://github.com/neerajbhargav/askgate-pilot/actions/runs/49968284708))
+had the clarify turn on, all four settings, 60 steps and 12 requests/minute in
+total: 0 of 8 resolved. Each of the 4 clarify turns returned 3 `Q: ` questions
+(no bash, nothing unparseable); 10 of the 12 questions reached the simulated user
+(askgate sent one to the repository and assumed one), and the agent still never
+called `ask_user` afterwards.
+- psf__requests-1724 cannot be resolved in this harness: the reference patch fails
+  too (gold check [49978945094](https://github.com/neerajbhargav/askgate-pilot/actions/runs/49978945094)),
+  because a pass-to-pass test calls https://httpbin.org with the repo's 2013 CA
+  bundle and gets CERTIFICATE_VERIFY_FAILED. Every agent patch for it, `hidden`
+  included, passed all 6 fail-to-pass tests. Gold-check tasks before using them.
+- On pytest-dev__pytest-7205 only `full` edited the right file; its output format
+  failed 9 of 10 fail-to-pass tests. The other three ended with an empty patch. The
+  simulated user's answers never included the `--setup-show` command line.
+- 277 of 747 requests were retried; every logged error was a 429.
 
 ## Layout
 
