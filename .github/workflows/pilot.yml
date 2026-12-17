@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tasks:
-        description: "Task list name in tasks/: smoke (2), pilot50 (50), gap96 (all 96 gap tasks), or any other tasks/NAME.json"
+        description: "Task list name in tasks/ (smoke, pilot50, gap96, any tasks/NAME.json) or ids:ID1,ID2 from the 96 gap tasks"
         default: smoke
       settings:
         description: "Comma-separated settings: full, hidden, ask, askgate"

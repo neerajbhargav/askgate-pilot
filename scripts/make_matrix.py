@@ -24,9 +24,17 @@ if bad:
     raise SystemExit(f"unknown settings: {bad}")
 if a.rpm > 36:
     raise SystemExit("rpm above 36 leaves no headroom under the 40/minute free-tier cap")
-if not re.fullmatch(r"[A-Za-z0-9_-]+", a.tasks) or not Path(f"tasks/{a.tasks}.json").exists():
+if a.tasks.startswith("ids:"):   # ids:ID1,ID2,... picks from the 96 gap tasks without a committed list
+    known = {t["instance_id"]: t for t in json.loads(Path("tasks/gap96.json").read_text())["tasks"]}
+    want = [i.strip() for i in a.tasks[4:].split(",") if i.strip()]
+    unknown = [i for i in want if i not in known]
+    if unknown:
+        raise SystemExit(f"not in tasks/gap96.json: {unknown}")
+    tasks = [known[i] for i in dict.fromkeys(want)]
+elif not re.fullmatch(r"[A-Za-z0-9_-]+", a.tasks) or not Path(f"tasks/{a.tasks}.json").exists():
     raise SystemExit(f"no task list tasks/{a.tasks}.json")
-tasks = json.loads(Path(f"tasks/{a.tasks}.json").read_text())["tasks"]
+else:
+    tasks = json.loads(Path(f"tasks/{a.tasks}.json").read_text())["tasks"]
 if not tasks:
     raise SystemExit(f"tasks/{a.tasks}.json has no tasks")
 include = [{"instance_id": t["instance_id"], "setting": s, "image": t["image"], "name": f"{t['instance_id']}__{s}"}
