@@ -122,8 +122,10 @@ decisions) and `grade.json` (SWE-bench resolved or not, plus harness logs). The
 
 Model `nvidia/nemotron-3-ultra-550b-a55b`, 5 requests/minute in total (the key
 was shared with another job), 35 steps per run, rule gate.
-[Run 49934522707](https://github.com/neerajbhargav/askgate-pilot/actions/runs/49934522707);
-three pytest runs were cancelled early to free the key.
+This first run happened in an earlier copy of this repo (its history was
+replaced), so the run page is not public; three pytest runs were cancelled early
+to free the key. The ask prompt and the task list changed after it (see the
+commit log), so the next smoke run checks the `ask_user` path again.
 
 | task | setting | resolved | user questions | model calls | minutes |
 |---|---|---|---|---|---|
