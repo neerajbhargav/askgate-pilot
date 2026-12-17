@@ -174,7 +174,7 @@ def main():
         "api_calls": stats.get("calls", 0), "api_attempts": stats.get("attempts", 0), "api_retries": stats.get("retries", 0),
         "prompt_tokens": stats.get("prompt_tokens", 0), "completion_tokens": stats.get("completion_tokens", 0),
         "reasoning_tokens": stats.get("reasoning_tokens", 0), "api_seconds": round(stats.get("seconds", 0.0), 1),
-        "api_errors": stats.get("errors", [])[-5:],
+        "api_errors": stats.get("errors", [])[-5:], "api_error_counts": stats.get("error_counts", {}),
         **ask_stats(asks),
         "patch_files": sorted(split_diff(patch)), "patch_lines": patch.count("\n"), "dropped_test_files": dropped,
         "run_minutes": round((time.time() - t0) / 60, 2),

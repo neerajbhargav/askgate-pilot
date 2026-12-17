@@ -40,7 +40,11 @@ class LLM:
             raise SystemExit("NVIDIA_API_KEY is not set")
         self.limiter, self.timeout, self.max_calls = Limiter(rpm), timeout, max_calls
         self.stats = {"calls": 0, "attempts": 0, "retries": 0, "prompt_tokens": 0, "completion_tokens": 0,
-                      "reasoning_tokens": 0, "seconds": 0.0, "errors": []}
+                      "reasoning_tokens": 0, "seconds": 0.0, "errors": [], "error_counts": {}}
+
+    def _count(self, key: str):
+        c = self.stats["error_counts"]
+        c[key] = c.get(key, 0) + 1
 
     def chat(self, messages: list[dict], tries: int = 8) -> dict:
         if self.max_calls is not None and self.stats["calls"] >= self.max_calls:
@@ -72,12 +76,14 @@ class LLM:
             except urllib.error.HTTPError as e:
                 code, text = e.code, e.read()[:300].decode("utf-8", "replace")
                 self.stats["errors"].append(f"{code}: {text[:120]}")
+                self._count(str(code))
                 if code not in RETRY_CODES:
                     raise RuntimeError(f"HTTP {code}: {text}") from None
                 retry_after = e.headers.get("Retry-After") if e.headers else None
                 wait = float(retry_after) if retry_after and retry_after.replace(".", "").isdigit() else delay
             except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError, KeyError) as e:
                 self.stats["errors"].append(f"{type(e).__name__}: {str(e)[:120]}")
+                self._count(type(e).__name__)
                 wait = delay
             self.stats["retries"] += 1
             time.sleep(min(120.0, wait) + random.uniform(0, 3))
