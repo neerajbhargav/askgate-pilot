@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from pilot import llm as llm_mod  # noqa: E402
-from pilot.agent import ASK_SECTION, CLARIFY, INSTANCE, Agent, parse_clarify  # noqa: E402
+from pilot.agent import ASK_EXAMPLE, ASK_SECTION, CLARIFY, INSTANCE, WORKFLOW_ASK, Agent, parse_clarify  # noqa: E402
 from pilot.run import ask_stats, build_parser  # noqa: E402
 
 TASK = "Short issue text."
@@ -185,7 +185,8 @@ class ClarifyTurnTests(unittest.TestCase):
     def test_clarify_off_is_the_original_behavior(self):
         agent, llm, box, _, _, _ = make("ask", [bash("ls"), SUBMIT], clarify="off")
         out = agent.run()
-        expected = INSTANCE.format(task=TASK, ask_section=ASK_SECTION.format(max_questions=5), steps=10)
+        expected = INSTANCE.format(task=TASK, ask_section=ASK_SECTION.format(max_questions=5), steps=10,
+                                   workflow=WORKFLOW_ASK, ask_example=ASK_EXAMPLE)
         self.assertEqual(agent.messages[1]["content"], expected)
         self.assertNotIn("<before_you_start>", llm.calls[0][1]["content"])
         self.assertEqual(box.commands, ["ls"])

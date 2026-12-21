@@ -42,6 +42,7 @@ def ask_stats(asks: list[dict]) -> dict:
     clar = [x for x in asks if x.get("phase") == "clarify"]
     return {
         "ask_calls": sum(1 for x in asks if x.get("phase", "loop") == "loop"),   # ask_user commands
+        "opening_asks": sum(1 for x in asks if x.get("opening")),               # ask_user before any shell command
         "clarify_questions": len(clar),
         "clarify_to_user": sum(1 for x in clar if x.get("route") == "user"),
         "user_questions": routes.get("user", 0),                                # both phases
@@ -116,7 +117,7 @@ def execute(a, t, task_text: str, meta: dict):
                 log("agent crashed:\n" + meta["error"])
             messages, stats, asks = agent.messages, llm.stats, agent.asks
             meta.update({"format_errors": agent.format_errors, "timeouts": agent.timeouts,
-                         "clarify_turn": agent.clarify})
+                         "clarify_turn": agent.clarify, "opening_reminders": agent.opening_reminders})
         patch, dropped = current_patch(box, baseline)
     finally:
         box.close()
@@ -131,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--instance", required=True)
     ap.add_argument("--setting", required=True, choices=SETTINGS)
-    ap.add_argument("--model", default="nvidia/nemotron-3-ultra-550b-a55b")
+    ap.add_argument("--model", default="nvidia/nemotron-3.5-super-vl-120b-a12b:nothink")  # Ultra: 404 since Dec 21
     ap.add_argument("--rpm", type=float, default=7.5, help="this job's share of the requests/minute budget")
     ap.add_argument("--step-limit", type=int, default=50)
     ap.add_argument("--temperature", type=float, default=0.0)
@@ -140,8 +141,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--gate-backend", default="rule", choices=("rule", "model"))
     ap.add_argument("--gate-adapter", default=None)
     ap.add_argument("--gate-offsets", default=None, help='JSON, e.g. {"use":0,"ask":-0.3,"assume":-0.6}')
-    ap.add_argument("--clarify", default="first", choices=("first", "off"),
-                    help="ask/askgate: first = one clarify turn (up to 3 Q: lines) before any command; off = original behavior")
+    ap.add_argument("--clarify", default="first", choices=("first", "ask_user", "off"),
+                    help="ask/askgate: first = one clarify turn (up to 3 Q: lines) before any command; "
+                         "ask_user = open with up to 3 ask_user commands, one per response; off = original behavior")
     ap.add_argument("--agent", default="model", choices=("model", "gold"))
     ap.add_argument("--out", required=True)
     return ap

@@ -10,8 +10,8 @@ on:
         description: "Comma-separated settings: full, hidden, ask, askgate"
         default: "full,hidden,ask,askgate"
       model:
-        description: "Coding model on build.nvidia.com (OpenAI-compatible)"
-        default: "nvidia/nemotron-3-ultra-550b-a55b"
+        description: "Coding model on build.nvidia.com (OpenAI-compatible); :nothink turns thinking off. Nemotron 3 Ultra returns 404 since Dec 21"
+        default: "nvidia/nemotron-3.5-super-vl-120b-a12b:nothink"
       rpm:
         description: "Total requests per minute across all jobs (free tier is 40 per account, shared)"
         default: "30"
@@ -33,9 +33,9 @@ on:
         description: 'model backend only: JSON log-prob offsets from calibration, e.g. {"use":0,"ask":-0.3,"assume":-0.6}'
         default: ""
       clarify:
-        description: "ask/askgate: first = one clarify turn before any command (up to 3 Q: lines, routed like ask_user); off = original behavior"
+        description: "ask/askgate: first = one clarify turn before any command (up to 3 Q: lines, routed like ask_user); ask_user = open with up to 3 ask_user commands, one per response; off = original behavior"
         type: choice
-        options: ["first", "off"]
+        options: ["first", "ask_user", "off"]
         default: first
       agent:
         description: "model = run the agent; gold = pipeline check with the reference patch (no API calls)"

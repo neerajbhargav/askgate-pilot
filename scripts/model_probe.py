@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pilot.agent import ASK_SECTION, BLOCK, INSTANCE, SYSTEM  # noqa: E402
+from pilot.agent import ASK_EXAMPLE, ASK_SECTION, BLOCK, INSTANCE, SYSTEM_ASK, WORKFLOW_ASK  # noqa: E402
 from pilot.llm import LLM  # noqa: E402
 
 TASK = "calc.add() gives wrong results: add(2, 3) returns -1. It should return 5."
@@ -20,8 +20,9 @@ OBS = "<returncode>0</returncode>\n<output>\n./calc.py:3:def add(a, b):\n./calc.
 out = []
 for model in sys.argv[1:]:
     llm = LLM(model, rpm=20, temperature=0.0, max_tokens=8192, timeout=240)
-    msgs = [{"role": "system", "content": SYSTEM},
-            {"role": "user", "content": INSTANCE.format(task=TASK, ask_section=ASK_SECTION.format(max_questions=5), steps=30)}]
+    msgs = [{"role": "system", "content": SYSTEM_ASK},
+            {"role": "user", "content": INSTANCE.format(task=TASK, ask_section=ASK_SECTION.format(max_questions=5), steps=30,
+                                                        workflow=WORKFLOW_ASK, ask_example=ASK_EXAMPLE)}]
     row = {"model": model, "turns": []}
     for turn in range(2):
         t0 = time.time()

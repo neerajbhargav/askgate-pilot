@@ -19,6 +19,13 @@ author as "Q: " lines, or NONE. Nothing from that reply is executed. Each questi
 is routed exactly like an ask_user call (and counts against the same question
 limit), all answers come back in one message, and then the normal loop runs with
 ask_user still available. clarify="off" is the original behavior.
+
+With clarify="ask_user" (ask and askgate only; added Dec 21 because no model ever
+called ask_user on its own, in smoke runs or in a first-turn probe of three models), the
+first message tells the agent to open with ask_user commands: one question per
+response, up to 3, or `echo NO_QUESTIONS`. Those are ordinary ask_user calls through
+the normal loop (same routing, same question limit, recorded with opening=True), so
+the live ask_user path is what gets measured.
 """
 
 from __future__ import annotations
@@ -45,6 +52,14 @@ your_command_here
 
 Failure to follow these rules will cause your response to be rejected."""
 
+# ask and askgate only. Smoke runs on Dec 16 never saw ask_user: the model followed the
+# numbered workflow (which never mentioned asking) and ignored the separate section. So
+# asking is now step 1 of the workflow, the command examples show it, and the system
+# prompt names it. full and hidden prompts are unchanged.
+SYSTEM_ASK = SYSTEM + """
+
+In this task you can also ask the person who reported the problem a question by making your command: ask_user "your question". The harness answers it; it never runs in the shell."""
+
 INSTANCE = """<pr_description>
 Consider the following PR description:
 {task}
@@ -69,12 +84,7 @@ For each response:
 - DO NOT MODIFY: Tests, configuration files (pyproject.toml, setup.cfg, etc.)
 
 ## Recommended Workflow
-1. Analyze the codebase by finding and reading relevant files
-2. Create a script to reproduce the issue
-3. Edit the source code to resolve the issue
-4. Verify your fix works by running your script again
-5. Test edge cases to ensure your fix is robust
-{ask_section}
+{workflow}{ask_section}
 ## Command Execution Rules
 You are operating in an environment where
 1. You write a single command
@@ -126,7 +136,7 @@ sed -i '1,10s/old_string/new_string/g' filename.py
 # View specific lines with numbers
 nl -ba filename.py | sed -n '10,20p'
 ```
-
+{ask_example}
 ## Submission
 When you've completed your work (reading, editing, testing) and cannot make further progress, issue exactly the following command:
 
@@ -136,6 +146,28 @@ echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
 
 Your changes to existing files in /testbed (`git diff`) are submitted. New files you create are not, so scratch scripts are fine. Changes to test files are dropped. You cannot continue working on this task after submitting.
 </instructions>"""
+
+WORKFLOW = """1. Analyze the codebase by finding and reading relevant files
+2. Create a script to reproduce the issue
+3. Edit the source code to resolve the issue
+4. Verify your fix works by running your script again
+5. Test edge cases to ensure your fix is robust
+"""
+
+WORKFLOW_ASK = """1. Read the PR description and decide what it is missing that only the person who reported the problem knows (see "Asking the user" below). Ask for it with ask_user before you change any code
+2. Analyze the codebase by finding and reading relevant files
+3. Create a script to reproduce the issue
+4. Edit the source code to resolve the issue
+5. Verify your fix works by running your script again
+6. Test edge cases to ensure your fix is robust
+"""
+
+ASK_EXAMPLE = """
+### Ask the person who reported the problem (answered by the harness; nothing runs in the shell):
+```bash
+ask_user "What is the full error message or traceback you get?"
+```
+"""
 
 ASK_SECTION = """
 ## Asking the user
@@ -156,6 +188,15 @@ Before you run any command, answer one question: what do you need from the perso
 
 Reply with up to 3 lines, each starting with "Q: " followed by one specific question for that person, or reply with the single word NONE if nothing is missing. Do not include a bash block in this reply: nothing from it will be run. All answers come back in one message, and then you work on the task as usual, one command per response.
 </before_you_start>"""
+# Appended to the first message when clarify="ask_user". The questions are real ask_user calls.
+CLARIFY_ASK = """
+
+<before_you_start>
+Start by asking. Your first response must be an ask_user command with one specific question for the person who reported this problem, about a detail that only they know and that the shortened PR description above leaves out: the exact error or traceback, the code or command that reproduces the problem, the output they got, what they expected instead, or their versions. You can ask up to {n} questions this way, one per response. If nothing is missing, make your first command echo NO_QUESTIONS. After your questions, work on the task as usual.
+</before_you_start>"""
+OPENING_REMINDER = ("Your command was not run. In this task your first response must be an ask_user command with one "
+                    "question for the person who reported the problem, or the command echo NO_QUESTIONS if nothing is "
+                    "missing. Reply with exactly one of those now.")
 CLARIFY_ANSWERS = "Here is what came back for your questions.\n\n{answers}\n\n{next}"
 CLARIFY_NONE = "No questions were sent.\n\n{next}"
 CLARIFY_NEXT = "Now work on the task. From here on, every response needs a THOUGHT section and exactly one bash block."
@@ -203,7 +244,8 @@ NONE_WORD = re.compile(r"(?<![A-Za-z])NONE(?![A-Za-z])")
 
 
 def unquote(raw: str) -> str:
-    """The question text of an ask_user argument."""
+    """The question text of an ask_user argument (only the first one if a block holds several)."""
+    raw = re.split(r"\n\s*(?:ask_user\b|&&|;)", raw, maxsplit=1)[0]
     try:
         return " ".join(shlex.split(raw)).strip()
     except ValueError:
@@ -315,14 +357,22 @@ class Agent:
         self.llm, self.box, self.setting, self.step_limit = llm, box, setting, step_limit
         self.user, self.gate, self.search, self.gate_task = user, gate, search, gate_task
         self.max_questions, self.log = max_questions, log
-        if clarify not in ("first", "off"):
-            raise ValueError(f"clarify must be 'first' or 'off', not {clarify!r}")
+        if clarify not in ("first", "ask_user", "off"):
+            raise ValueError(f"clarify must be 'first', 'ask_user' or 'off', not {clarify!r}")
         self.clarify_mode = clarify if setting in ("ask", "askgate") else "off"   # full/hidden never clarify
-        ask_section = ASK_SECTION.format(max_questions=max_questions) if setting in ("ask", "askgate") else ""
-        instance = INSTANCE.format(task=task_text.strip(), ask_section=ask_section, steps=step_limit)
+        asking = setting in ("ask", "askgate")
+        ask_section = ASK_SECTION.format(max_questions=max_questions) if asking else ""
+        instance = INSTANCE.format(task=task_text.strip(), ask_section=ask_section, steps=step_limit,
+                                   workflow=WORKFLOW_ASK if asking else WORKFLOW,
+                                   ask_example=ASK_EXAMPLE if asking else "")
         if self.clarify_mode == "first":
             instance += CLARIFY
-        self.messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": instance}]
+        elif self.clarify_mode == "ask_user":
+            instance += CLARIFY_ASK.format(n=CLARIFY_MAX)
+        self.ran_command = False             # opening ask_user calls are the ones before any shell command
+        self.opening_reminders = 0           # ask_user mode: first commands sent back once for not opening with a question
+        self.messages = [{"role": "system", "content": SYSTEM_ASK if asking else SYSTEM},
+                         {"role": "user", "content": instance}]
         self.asks: list[dict] = []           # every question (clarify turn and ask_user) and what happened to it
         self.clarify: dict | None = None     # the clarify turn's parse, once it has run
         self.format_errors = 0
@@ -357,7 +407,9 @@ class Agent:
         return rec, a["reply"]
 
     def handle_ask(self, raw: str) -> str:
-        return self.route(unquote(raw), "loop")[1]
+        rec, reply = self.route(unquote(raw), "loop")
+        rec["opening"] = not self.ran_command
+        return reply
 
     def clarify_turn(self, content: str, resp: dict) -> str:
         """Route the clarify reply's questions; return the one message that carries every answer."""
@@ -436,7 +488,14 @@ class Agent:
                 extra = {"ask": self.asks[-1]}           # trajectory only, like "clarify" above
                 self.log(f"step {steps}: ask_user -> {self.asks[-1].get('route')}"
                          + (f" (gate={self.asks[-1].get('gate')})" if self.setting == "askgate" else ""))
+            elif (self.clarify_mode == "ask_user" and not self.ran_command and not self.asks
+                  and "NO_QUESTIONS" not in command and self.opening_reminders == 0):
+                # The opening must be a question or NO_QUESTIONS. Send the command back once, unrun.
+                self.opening_reminders += 1
+                obs = OPENING_REMINDER
+                self.log(f"step {steps}: opening was not ask_user; command not run, reminder sent: {command.splitlines()[0][:100]}")
             else:
+                self.ran_command = True
                 r = self.box.run(command)
                 obs = self.observe(r, command) + note
                 self.log(f"step {steps}: rc={r['rc']} {resp['seconds']}s  {command.splitlines()[0][:100]}")
