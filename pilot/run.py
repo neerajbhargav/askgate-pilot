@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import time
 from collections import Counter
@@ -30,6 +31,7 @@ from . import data
 from .agent import Agent, Container, current_patch, split_diff
 
 SETTINGS = ("full", "hidden", "ask", "askgate")
+QUOTE, WORD = 8, re.compile(r"[A-Za-z0-9_']+")
 
 
 def log(msg: str):
@@ -59,10 +61,30 @@ def ensure_image(image: str) -> float:
     return round(time.time() - t0, 1)
 
 
-def redact(messages: list[dict], text: str, iid: str) -> list[dict]:
-    """Ambig-SWE has no license, so its short issues are not republished in artifacts."""
+def redact(messages: list[dict], text: str, iid: str, public: str = "") -> list[dict]:
+    """Ambig-SWE has no license, so its short issues are not republished in artifacts: not whole, and not as a quote of
+    QUOTE or more words in a row that the public issue (public) doesn't have."""
     note = f"[Ambig-SWE short issue for {iid}, sha1 {hashlib.sha1(text.encode()).hexdigest()[:10]}; fetched at run time, not redistributed]"
-    return [dict(m, content=m["content"].replace(text.strip(), note)) for m in messages]
+    own = _word_runs(text) - _word_runs(public)
+
+    def clean(s: str) -> str:
+        s = s.replace(text.strip(), note)
+        words = list(WORD.finditer(s))
+        low = [m.group().lower() for m in words]
+        quoted = {j for i in range(len(low) - QUOTE + 1) if tuple(low[i:i + QUOTE]) in own for j in range(i, i + QUOTE)}
+        for last in sorted((j for j in quoted if j + 1 not in quoted), reverse=True):      # from the end, so positions stay valid
+            first = last
+            while first - 1 in quoted:
+                first -= 1
+            s = s[:words[first].start()] + "[quote from the short issue]" + s[words[last].end():]
+        return s
+
+    return [dict(m, content=clean(m["content"])) for m in messages]
+
+
+def _word_runs(text: str) -> set[tuple[str, ...]]:
+    w = [m.group().lower() for m in WORD.finditer(text)]
+    return {tuple(w[i:i + QUOTE]) for i in range(len(w) - QUOTE + 1)}
 
 
 def execute(a, t, task_text: str, meta: dict):
@@ -182,7 +204,7 @@ def main():
         "run_minutes": round((time.time() - t0) / 60, 2),
     })
     if a.setting != "full":
-        messages = redact(messages, t["short_issue"], a.instance)
+        messages = redact(messages, t["short_issue"], a.instance, t["original_issue"])
     (out / "trajectory.json").write_text(json.dumps(messages, indent=1))
     (out / "patch.diff").write_text(patch)
     pred = {"instance_id": a.instance, "model_name_or_path": f"askgate-pilot__{a.setting}", "model_patch": patch}

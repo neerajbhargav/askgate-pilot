@@ -85,7 +85,8 @@ to a dataset commit (`pilot/data.py`):
 - [cmu-lti/interactive-swe](https://huggingface.co/datasets/cmu-lti/interactive-swe)
   (Ambig-SWE; Vijayvargiya et al., 2025): shortened issues for SWE-bench Verified.
   It has no license on Hugging Face, so uploaded trajectories replace the
-  shortened issue with a placeholder and a hash.
+  shortened issue with a placeholder and a hash. Runs after Dec 22, 2026 also
+  replace quotes of 8 or more words from it.
 - [SWE-bench/SWE-bench_Verified](https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified):
   Docker images, test scripts and log parsers for grading.
 
